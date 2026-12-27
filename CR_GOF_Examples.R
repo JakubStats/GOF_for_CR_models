@@ -33,7 +33,10 @@ D <- nrow(cap.hist)     # Number of unique individuals captured.
 
 #...............................................................................
 
-# Test data for closure using the Stanley--Burnham test via the secr R-package.
+# Test data for closure via the secr R-package. With SB = TRUE, closure.test() gives
+# the Otis et al. (1978) z-test (the only test computed by default) and the
+# Stanley and Burnham (1999) chi-square tests (overall test Xc). The Stanley--Burnham
+# test can also reject closure when individuals differ in capture probability.
 
 captXY <- c()
 
@@ -46,14 +49,15 @@ for(i in 1: nrow(cap.hist)) {
   captXY <- rbind(captXY, ind1)
 }
 
-closure.test(make.capthist(captXY, traps = NULL, 
-                           fmt = c("trapID"), noccasions = tau))
+closure.test(make.capthist(captXY, traps = NULL, fmt = c("trapID"), 
+                           noccasions = tau), SB = TRUE)
 
 # A low p-value (typically less than 0.05) suggests that the population is NOT 
 # closed and that an open population model (like the Jolly-Seber, CJS, POPAN 
 # model) should be used instead.
 
-# Here the P-value is 0.53320675, it's likely to be a closed population.
+# Otis test P-value: 0.53320675. Stanley--Burnham overall test (Xc) P-value:
+# 0.001451851.
 
 #...............................................................................
 
@@ -142,7 +146,7 @@ for(i in 1:4) {
 # Get the population size from fitting model a M_bh GAM using the partial likelihood
 # and the Huggins' conditional likelihood (CL).
 
-mbh_study_grid <- expand.grid(ID = unique(pl_data$ID), occ = 1:tau)
+mbh_study_grid <- expand.grid(occ = 1:tau, ID = seq_len(D))
 
 # For Huggins M_bh, we usually assume cap_prev = 0 for the "potential" 
 # probability of the first capture.
@@ -213,7 +217,10 @@ weight <- deermice$weight
 
 #...............................................................................
 
-# Test data for closure using the Stanley--Burnham test via the secr R-package.
+# Test data for closure via the secr R-package. With SB = TRUE, closure.test() gives
+# the Otis et al. (1978) z-test (the only test computed by default) and the
+# Stanley and Burnham (1999) chi-square tests (overall test Xc). The Stanley--Burnham
+# test can also reject closure when individuals differ in capture probability.
 
 captXY <- c()
 
@@ -226,14 +233,15 @@ for(i in 1: nrow(cap.hist)) {
   captXY <- rbind(captXY, ind1)
 }
 
-closure.test(make.capthist(captXY, traps = NULL, 
-                           fmt = c("trapID"), noccasions = tau))
+closure.test(make.capthist(captXY, traps = NULL, fmt = c("trapID"), 
+                           noccasions = tau), SB = TRUE)
 
 # A low p-value (typically less than 0.05) suggests that the population is NOT 
 # closed and that an open population model (like the Jolly-Seber, CJS, POPAN 
 # model) should be used instead.
 
-# Here, the P-value is 0.7778398, it's likely to be a closed population.
+# Otis test P-value: 0.7778398. Stanley--Burnham overall test (Xc) P-value:
+# 0.1120193.
 
 #...............................................................................
 
@@ -297,16 +305,14 @@ library(tidyverse)
 library(VGAM)
 
 source("CR_GOF_Functions.R")
+source("CR_GOF_CL_helpers.R")
 
 # The code below is required for fitting the M_th GLMM. It is a fully marginalized 
-# CL approach that uses Laplace approximation via TMB for parameter estimation.
+# CL approach: the numerator is integrated over the individual random effect by a
+# Laplace approximation (TMB) and the denominator (the probability of being 
+# captured at least once) by Gauss--Hermite quadrature.
 
-filename_RE <- "TMB_eps_NEW2.cpp"
-modelname_RE <- "TMB_eps_NEW2"
-TMB::compile(filename_RE, 
-             flags = "-Wno-ignored-attributes -O2 -mfpmath=sse -msse2 -mstackrealign")
-
-dyn.load(dynlib(modelname_RE))
+DLLs <- compile_and_load(c(eps = "TMB_eps_sparse.cpp"), cpp_dir = "cpp")
 
 filepath <- "TaxiM.inp"
 lines <- readLines(filepath)
@@ -322,7 +328,10 @@ D <- nrow(cap.hist)     # Number of unique individuals captured.
 
 #...............................................................................
 
-# Test data for closure using the Stanley--Burnham test via the secr R-package.
+# Test data for closure via the secr R-package. With SB = TRUE, closure.test() gives
+# the Otis et al. (1978) z-test (the only test computed by default) and the
+# Stanley and Burnham (1999) chi-square tests (overall test Xc). The Stanley--Burnham
+# test can also reject closure when individuals differ in capture probability.
 
 captXY <- c()
 
@@ -336,13 +345,14 @@ for(i in 1: nrow(cap.hist)) {
 }
 
 closure.test(make.capthist(captXY, traps = NULL, fmt = c("trapID"), 
-                           noccasions = tau))
+                           noccasions = tau), SB = TRUE)
 
 # A low p-value (typically less than 0.05) suggests that the population is NOT 
 # closed and that an open population model (like the Jolly-Seber, CJS, POPAN 
 # model) should be used instead.
 
-# Here, the P-value is 0.4615, it's likely to be a closed population.
+# Otis test P-value: 0.4615509. Stanley--Burnham overall test (Xc) P-value:
+# 0.08447171.
 
 #...............................................................................
 
@@ -399,37 +409,16 @@ for(i in 1:2) {
 # Huggins conditional likelihood. This model is a fully marginalized CL model
 # that uses Laplace approximation via TMB.
 
-tidbits_data <- list(y = as.matrix(cap.hist))
+quad_level <- 10   # Quadrature level (19 Gauss--Hermite nodes).
+quad_1d <- make_sparse_normal_grid(dimension = 1, level = quad_level)
 
-tidbits_parameters <- list(
-  time_effects = numeric(ncol(cap.hist)),
-  individual_effects = rep(0, D),
-  logsigma_individual_effects = log(1) 
-)
+fit_Mth_RE <- fit_cr_model("eps", y = as.matrix(cap.hist), X = matrix(0, D, 1), 
+                           quad = quad_1d, DLLs = DLLs)
 
-tidbits_random <- c("individual_effects")
+if (!isTRUE(fit_Mth_RE$success)) stop("The M_th GLMM fit failed: ", fit_Mth_RE$reason)
 
-objs <- MakeADFun(data = tidbits_data, 
-                  parameters = tidbits_parameters, 
-                  random = tidbits_random, 
-                  DLL = modelname_RE, silent = TRUE)
-
-fit_RE_marg <- nlminb(start = objs$par, objective = objs$fn, gradient = objs$gr, 
-                    control = list(trace = 0, iter.max = 5000, eval.max = 5000))
-
-fit_RE_marg_results <- sdreport(objs, bias.correct = FALSE, 
-                                ignore.parm.uncertainty = FALSE, 
-                                skip.delta.method = FALSE)
-
-fit_RE_marg_estimates <- as.list(fit_RE_marg_results, what = "Estimate", 
-                                 report = TRUE)
-fit_RE_marg_all_results <- summary(fit_RE_marg_results, 
-                                   select = "report", p.value = TRUE) %>% 
-  as.data.frame() %>% rownames_to_column(var = "Parameters")
-
-# Get the population size estimate.
-
-N_hat2 <- fit_RE_marg_all_results %>% dplyr::filter(Parameters == "population_size")
+# The standard error of the population size estimate includes the sampling 
+# variance and the variance due to estimating the parameters.
 
 # Population size estimate (standard error) for M_t:
 
@@ -437,7 +426,7 @@ c(N_hat1, M_t@extra$SE.N.hat)
 
 # Population size estimate (standard error) for M_th:
 
-c(N_hat2$Estimate, N_hat2$`Std. Error`) 
+c(fit_Mth_RE$N_hat, fit_Mth_RE$se) 
 
 #-------------------------------------------------------------------------------
 # Real data example 4: The Dipper data from Lebreton et al. (1992).
@@ -472,7 +461,10 @@ colnames(sex) <- c("sex")
 
 #...............................................................................
 
-# Test data for closure using the Stanley--Burnham test via the secr R-package.
+# Test data for closure via the secr R-package. With SB = TRUE, closure.test() gives
+# the Otis et al. (1978) z-test (the only test computed by default) and the
+# Stanley and Burnham (1999) chi-square tests (overall test Xc). The Stanley--Burnham
+# test can also reject closure when individuals differ in capture probability.
 
 captXY <- c()
 
@@ -485,14 +477,14 @@ for(i in 1: nrow(cap.hist)) {
   captXY <- rbind(captXY, ind1)
 }
 
-closure.test(make.capthist(captXY, traps = NULL, 
-                           fmt = c("trapID"), noccasions = tau))
+closure.test(make.capthist(captXY, traps = NULL, fmt = c("trapID"), 
+                           noccasions = tau), SB = TRUE)
 
 # A low p-value (typically less than 0.05) suggests that the population is NOT 
 # closed and that an open population model (like the Jolly-Seber, CJS, POPAN 
 # model) should be used instead.
 
-# Here the P-value is 5.6315e-38, suggesting we do NOT have a closed population.
+# Otis test P-value: 5.6315e-38. Stanley--Burnham overall test (Xc) P-value: 0.
 
 #...............................................................................
 
