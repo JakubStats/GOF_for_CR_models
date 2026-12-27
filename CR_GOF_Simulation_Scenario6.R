@@ -22,16 +22,17 @@ library(tidyverse)
 library(glmmTMB)
 
 source("CR_GOF_Functions.R")
+source("CR_GOF_CL_helpers.R")
 
-# The code below is required for fitting the M_h GLMM. It is a fully marginalized 
-# CL approach that uses Laplace approximation via TMB for parameter estimation.
+# The code below is required for fitting the M_h GLMM. It is a fully marginalized
+# CL approach: the numerator is integrated over the individual random effect by a 
+# Laplace approximation (TMB) and the denominator (the probability of being 
+# captured at least once) by Gauss--Hermite quadrature.
 
-filename_XRE <- "TMB_Mh_RE.cpp"  # Compile C++ file.
-modelname_XRE <- "TMB_Mh_RE"
-TMB::compile(filename_XRE, 
-             flags = "-Wno-ignored-attributes -O2 -mfpmath=sse -msse2 -mstackrealign")
+DLLs <- compile_and_load(c(Mh_eps = "TMB_Mh_eps_sparse.cpp"), cpp_dir = "cpp")
 
-dyn.load(dynlib(modelname_XRE))
+quad_level <- 10   # Quadrature level (19 Gauss--Hermite nodes).
+quad_1d <- make_sparse_normal_grid(dimension = 1, level = quad_level)
 
 nsim <- 50   # Number of simulations.
 
@@ -132,42 +133,13 @@ for (ii in 1:nsim) {
   
   # A full marginalized approach using the conditional likelihood.
   
-  X_design <- cbind(1, X_i) 
+  fit_XRE <- fit_mh_re(cap.hist, x.obs, quad = quad_1d, DLL = DLLs$Mh_eps)
   
-  tidbits_data <- list(
-    y = as.matrix(cap.hist), 
-    X = as.matrix(X_design)
-  )
+  # Get population size (NA if the fit failed).
   
-  tidbits_parameters <- list(
-    betas = c(fix_ef[1]$cond[1], fix_ef[1]$cond[2]),
-    individual_effects = rep(0, D),
-    logsigma_individual_effects = 0 
-  )
+  N_hat3 <- if (isTRUE(fit_XRE$success)) fit_XRE$N_hat else NA_real_
   
-  tidbits_random <- c("individual_effects")
-  
-  objs <- MakeADFun(data = tidbits_data, 
-                    parameters = tidbits_parameters, 
-                    random = tidbits_random, 
-                    DLL = modelname_XRE, silent = TRUE)
-  
-  fit_XRE_marg <- nlminb(start = objs$par, objective = objs$fn, gradient = objs$gr, 
-                           control = list(trace = 0, iter.max = 5000, eval.max = 5000))
-  
-  fit_XRE_marg_results <- sdreport(objs, bias.correct = FALSE, 
-                                     ignore.parm.uncertainty = FALSE, skip.delta.method = FALSE)
-  fit_XRE_marg_estimates <- as.list(fit_XRE_marg_results, what = "Estimate", report = TRUE)
-  fit_XRE_marg_all_results <- summary(fit_XRE_marg_results, 
-                                        select = "report", p.value = TRUE) %>% as.data.frame() %>% rownames_to_column(var = "Parameters")
-  
-  rm(fit_XRE_marg, fit_XRE_marg_results)
-  
-  # Get population size.
-  
-  N_hat3 <- fit_XRE_marg_all_results %>% dplyr::filter(Parameters == "population_size")
-  
-  res[ii, ] <- c(D, N_hat1, N_hat2, N_hat3[2]$`Estimate`)
+  res[ii, ] <- c(D, N_hat1, N_hat2, N_hat3)
   
   # DHARMa plots: Side-by-side plots.
   
@@ -187,9 +159,12 @@ for (ii in 1:nsim) {
 
 #...............................................................................
 
-res_all <- cbind(apply(res, 2, mean), apply(res, 2, median), 
-                 apply(res, 2, sd), apply(res, 2, mad), 
-                 sqrt(apply((res - N)^2, 2, mean)))
+cat("Number of failed CL-GLMM fits:", sum(is.na(res[, 4])), "of", nsim, "\n")
+
+res_all <- cbind(apply(res, 2, mean, na.rm = TRUE), 
+                 apply(res, 2, median, na.rm = TRUE), 
+                 apply(res, 2, sd, na.rm = TRUE), apply(res, 2, mad, na.rm = TRUE), 
+                 sqrt(apply((res - N)^2, 2, mean, na.rm = TRUE)))
 
 colnames(res_all) <- c("Mean(N.hat)", "Median(N.hat)", 
                        "SD(N.hat)", "MAD(N.hat)", "RMSE")

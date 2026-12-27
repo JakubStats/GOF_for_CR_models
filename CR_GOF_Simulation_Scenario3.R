@@ -27,7 +27,7 @@ nsim <- 50   # Number of simulations.
 # Set parameters.
 
 N <- 50       # True population size.
-tau <- 7       # Number of capture occasions.
+tau <- 15       # Number of capture occasions.
 
 if(tau != 7 && tau != 15) stop("Unsupported number of capture occasions (tau). 
                                Tau needs to be either 7 or 15 for these sims.")
